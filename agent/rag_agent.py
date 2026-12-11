@@ -1,6 +1,6 @@
 import re
 from config import DOCUMENTS_DIR, SALES_CONTACT, SALES_EMAIL
-from generation.llm import generate_answer
+from generation.llm import generate_answer, generate_external_answer
 from retrieval.retriever import ProductRetriever
 
 CORE_MODULE_DESCRIPTIONS = {
@@ -26,6 +26,10 @@ GREETING_RE = re.compile(
     re.I,
 )
 LEAVE_POLICY_RE = re.compile(r"\bleave\s+polic(y|ies)\b", re.I)
+SALES_ESCALATION_RE = re.compile(
+    r"\b(price|pricing|cost|quote|quotation|subscription|plan|billing|discount|final\s+review|sign[\s-]?off|contract)\b",
+    re.I,
+)
 COMPANY_IDENTITY_RE = re.compile(
     r"\b(company\s+name|your\s+company|who\s+are\s+you|what\s+is\s+this\s+(company|platform|software|system)|about\s+tenbitflow)\b",
     re.I,
@@ -46,7 +50,7 @@ def get_available_modules() -> list[str]:
     modules = []
     if DOCUMENTS_DIR.exists():
         for file_path in sorted(DOCUMENTS_DIR.iterdir()):
-            if file_path.is_file() and file_path.suffix.lower() in {".md", ".txt"}:
+            if file_path.is_file() and file_path.suffix.lower() in {".md", ".txt", ".pdf"}:
                 modules.append(file_path.stem.replace("_", " ").title())
     return ["All Modules"] + modules
 
@@ -73,7 +77,6 @@ class TenbitflowAgent:
         q_lower = query.lower()
         scores = {}
 
-        # Check dynamic module names directly first (e.g., newly added product names)
         for mod in get_available_modules():
             if mod != "All Modules" and mod.lower() in q_lower:
                 scores[mod] = scores.get(mod, 0) + 2
@@ -89,6 +92,26 @@ class TenbitflowAgent:
         if len(ranked) == 1 or ranked[0][1] > ranked[1][1]:
             return ranked[0][0]
         return None
+
+    def _external_or_sales_handoff(self, query: str, module_label: str) -> dict:
+        if not SALES_ESCALATION_RE.search(query):
+            ext_answer = generate_external_answer(query)
+            if ext_answer:
+                return {
+                    "answer": ext_answer,
+                    "route": "external_api",
+                    "module_used": "External API",
+                }
+
+        return {
+            "answer": (
+                f"I don't have information on that (such as pricing, final product reviews, "
+                f"or topics outside our documented modules) right here. Please contact our "
+                f"sales team at {SALES_EMAIL} or {SALES_CONTACT}, and they'll be glad to help."
+            ),
+            "route": "sales_handoff",
+            "module_used": module_label,
+        }
 
     def run(self, query: str, selected_module: str = "All Modules") -> dict:
         cleaned = query.strip()
@@ -179,15 +202,7 @@ class TenbitflowAgent:
                         "module_used": selected_module,
                     }
 
-                return {
-                    "answer": (
-                        f"I don't have information on that (such as pricing, final product reviews, "
-                        f"or topics outside our documented modules) right here. Please contact our "
-                        f"sales team at {SALES_EMAIL} or {SALES_CONTACT}, and they'll be glad to help."
-                    ),
-                    "route": "sales_handoff",
-                    "module_used": selected_module,
-                }
+                return self._external_or_sales_handoff(cleaned, selected_module)
 
             answer = generate_answer(cleaned, relevant_filtered)
             return {
@@ -209,15 +224,7 @@ class TenbitflowAgent:
 
         relevant_chunks = [c for c in chunks if c["distance"] <= self.max_distance]
         if not relevant_chunks:
-            return {
-                "answer": (
-                    f"I don't have information on that (such as pricing, final product reviews, "
-                    f"or topics outside our documented modules) right here. Please contact our "
-                    f"sales team at {SALES_EMAIL} or {SALES_CONTACT}, and they'll be glad to help."
-                ),
-                "route": "sales_handoff",
-                "module_used": active_filter or "All Modules",
-            }
+            return self._external_or_sales_handoff(cleaned, active_filter or "All Modules")
 
         answer = generate_answer(cleaned, relevant_chunks)
         return {

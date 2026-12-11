@@ -18,3 +18,11 @@ SALES_CONTACT = "+92-000-111-222"
 
 # Admin PIN for adding/updating product docs from the UI
 ADMIN_PIN = "tenbit2026"
+
+import os
+
+# External API fallback for out-of-KB / general queries (OpenAI-compatible endpoint)
+EXTERNAL_API_ENABLED = os.getenv("EXTERNAL_API_ENABLED", "true").lower() == "true"
+EXTERNAL_API_URL = os.getenv("EXTERNAL_API_URL", "https://api.openai.com/v1/chat/completions")
+EXTERNAL_API_KEY = os.getenv("EXTERNAL_API_KEY", "")
+EXTERNAL_API_MODEL = os.getenv("EXTERNAL_API_MODEL", "gpt-4o-mini")

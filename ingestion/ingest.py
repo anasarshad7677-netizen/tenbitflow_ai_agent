@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 import chromadb
+from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
 
 from config import (
@@ -13,6 +14,17 @@ from config import (
 )
 
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+)$")
+SUPPORTED_EXTENSIONS = {".md", ".txt", ".pdf"}
+
+
+def _extract_pdf_text(file_path: Path) -> str:
+    reader = PdfReader(str(file_path))
+    pages: list[str] = []
+    for idx, page in enumerate(reader.pages, start=1):
+        extracted = (page.extract_text() or "").strip()
+        if extracted:
+            pages.append(f"## Page {idx}\n{extracted}")
+    return "\n\n".join(pages).strip()
 
 
 def load_documents(docs_dir: Path) -> list[dict]:
@@ -21,14 +33,28 @@ def load_documents(docs_dir: Path) -> list[dict]:
 
     docs = []
     for file_path in sorted(docs_dir.iterdir()):
-        if file_path.is_file() and file_path.suffix.lower() in {".md", ".txt"}:
-            content = file_path.read_text(encoding="utf-8").strip()
-            if content:
-                docs.append({
-                    "source": file_path.name,
-                    "product_name": file_path.stem.replace("_", " ").title(),
-                    "content": content,
-                })
+        ext = file_path.suffix.lower()
+        if not file_path.is_file() or ext not in SUPPORTED_EXTENSIONS:
+            continue
+
+        if ext == ".pdf":
+            try:
+                content = _extract_pdf_text(file_path)
+            except Exception as exc:
+                print(f"Warning: Could not read PDF '{file_path.name}': {exc}")
+                continue
+            if not content:
+                print(f"Warning: No extractable text found in PDF '{file_path.name}' (may be scanned).")
+                continue
+        else:
+            content = file_path.read_text(encoding="utf-8", errors="replace").strip()
+
+        if content:
+            docs.append({
+                "source": file_path.name,
+                "product_name": file_path.stem.replace("_", " ").title(),
+                "content": content,
+            })
     return docs
 
 
@@ -97,11 +123,8 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVE
 
 def ingest_documents() -> int:
     docs = load_documents(DOCUMENTS_DIR)
-    if not docs:
-        raise ValueError(f"No .md or .txt files found in {DOCUMENTS_DIR}")
 
     VECTOR_DB_DIR.mkdir(parents=True, exist_ok=True)
-    embedder = SentenceTransformer(EMBEDDING_MODEL)
     client = chromadb.PersistentClient(path=str(VECTOR_DB_DIR))
 
     existing = [c.name for c in client.list_collections()]
@@ -109,6 +132,11 @@ def ingest_documents() -> int:
         client.delete_collection(name=COLLECTION_NAME)
 
     collection = client.create_collection(name=COLLECTION_NAME)
+
+    if not docs:
+        return 0
+
+    embedder = SentenceTransformer(EMBEDDING_MODEL)
 
     ids = []
     documents = []

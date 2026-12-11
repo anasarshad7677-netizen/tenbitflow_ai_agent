@@ -1,8 +1,9 @@
+from pathlib import Path
 import re
 import streamlit as st
 from agent.rag_agent import TenbitflowAgent, get_available_modules
-from config import ADMIN_PIN, DOCUMENTS_DIR, EMBEDDING_MODEL, OLLAMA_MODEL
-from ingestion.ingest import ingest_documents
+from config import ADMIN_PIN, DOCUMENTS_DIR, EMBEDDING_MODEL, EXTERNAL_API_ENABLED, OLLAMA_MODEL
+from ingestion.ingest import SUPPORTED_EXTENSIONS, ingest_documents
 
 st.set_page_config(
     page_title="Tenbitflow Assistant",
@@ -79,21 +80,32 @@ def render_meta(meta: dict | None) -> None:
     )
 
 
-def sanitize_filename(name: str) -> str:
-    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip().lower()).strip("_")
-    return f"{stem or 'new_product'}.md"
+def sanitize_filename(original_name: str, ext: str) -> str:
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", original_name.strip().lower()).strip("_")
+    clean_ext = ext.lower() if ext.lower() in SUPPORTED_EXTENSIONS else ".md"
+    return f"{stem or 'new_product'}{clean_ext}"
+
+
+def list_kb_files() -> list[Path]:
+    if not DOCUMENTS_DIR.exists():
+        return []
+    return sorted(
+        p for p in DOCUMENTS_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+    )
 
 
 def main() -> None:
     st.markdown(SLEEK_CSS, unsafe_allow_html=True)
     agent = load_agent()
 
+    ext_badge = " · External API fallback enabled" if EXTERNAL_API_ENABLED else ""
     st.markdown(
         f"""
         <div class="app-header">
             <div class="app-title">Tenbitflow Product Assistant</div>
             <div class="app-meta">
-                Powered by <code>{OLLAMA_MODEL}</code> · <code>{EMBEDDING_MODEL}</code>
+                Powered by <code>{OLLAMA_MODEL}</code> · <code>{EMBEDDING_MODEL}</code>{ext_badge}
             </div>
         </div>
         """,
@@ -115,33 +127,58 @@ def main() -> None:
             st.rerun()
 
         st.divider()
-        with st.expander("Admin: Launch / Update Product"):
+        with st.expander("Admin: Manage Knowledge Base"):
             pin = st.text_input("Admin PIN", type="password", placeholder="Enter PIN")
             if pin == ADMIN_PIN:
-                st.caption("Upload a `.md` or `.txt` product spec (e.g., `inventory.md`) to add or update a module.")
+                st.caption("Upload or overwrite `.md`, `.txt`, or `.pdf` files in the knowledge base.")
                 with st.form("product_upload_form", clear_on_submit=True):
                     uploaded_files = st.file_uploader(
-                        "Product Documentation",
-                        type=["md", "txt"],
+                        "Upload / Update Document",
+                        type=["md", "txt", "pdf"],
                         accept_multiple_files=True,
                     )
                     submitted = st.form_submit_button("Save & Sync Bot", use_container_width=True)
 
                 if submitted:
                     if not uploaded_files:
-                        st.warning("Select at least one .md or .txt file first.")
+                        st.warning("Select at least one .md, .txt, or .pdf file first.")
                     else:
                         DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
                         for up in uploaded_files:
-                            target_path = DOCUMENTS_DIR / sanitize_filename(up.name.rsplit(".", 1)[0])
+                            raw_name = Path(up.name)
+                            target_path = DOCUMENTS_DIR / sanitize_filename(raw_name.stem, raw_name.suffix)
                             target_path.write_bytes(up.getvalue())
 
-                        with st.spinner("Indexing new product documentation..."):
+                        with st.spinner("Syncing knowledge base..."):
                             total = ingest_documents()
                             st.cache_resource.clear()
 
                         st.success(f"Synced {len(uploaded_files)} file(s). Total indexed chunks: {total}.")
                         st.rerun()
+
+                st.divider()
+                kb_files = list_kb_files()
+                if kb_files:
+                    file_to_delete = st.selectbox(
+                        "Delete Document",
+                        options=[f.name for f in kb_files],
+                        key="kb_delete_select",
+                    )
+                    confirm_delete = st.checkbox("Confirm file deletion", key="kb_delete_confirm")
+                    if st.button("Delete Selected File", use_container_width=True):
+                        if not confirm_delete:
+                            st.warning("Check 'Confirm file deletion' first.")
+                        else:
+                            target = DOCUMENTS_DIR / file_to_delete
+                            if target.exists():
+                                target.unlink()
+                            with st.spinner("Re-indexing knowledge base after deletion..."):
+                                total = ingest_documents()
+                                st.cache_resource.clear()
+                            st.success(f"Deleted '{file_to_delete}'. Total indexed chunks: {total}.")
+                            st.rerun()
+                else:
+                    st.caption("No documents currently in knowledge base.")
             elif pin:
                 st.error("Invalid Admin PIN.")
 
