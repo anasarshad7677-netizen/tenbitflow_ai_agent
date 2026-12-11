@@ -8,3 +8,8 @@ data/vector_db/
 .streamlit/
 .env
 *.log
+
+__pycache__/
+*.pyc
+data/vector_db/
+.vscode/
